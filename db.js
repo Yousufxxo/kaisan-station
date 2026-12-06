@@ -254,7 +254,18 @@
     createBranch({ id, code, name }) { return manage({ action: 'create_branch', id, code, name }); },
     createUser({ username, full_name, role, branch_id, password }) { return manage({ action: 'create_user', username, full_name, role, branch_id: branch_id || null, password }); },
     resetPassword(user_id, password) { return manage({ action: 'reset_password', user_id, password }); },
-    setActive(user_id, active) { return manage({ action: 'set_active', user_id, active: !!active }); }
+    setActive(user_id, active) { return manage({ action: 'set_active', user_id, active: !!active }); },
+    updateBranch({ id, code, name }) { return manage({ action: 'update_branch', id, code, name }); },
+    updateUser({ user_id, full_name, branch_id }) { return manage({ action: 'update_user', user_id, full_name, branch_id: branch_id || null }); },
+    deleteUser(user_id) { return manage({ action: 'delete_user', user_id }); },
+    deleteBranch(id, confirm) { return manage({ action: 'delete_branch', id, confirm }); },
+    async branchCounts(id) {                           // what a branch holds, shown before the developer deletes it
+      need();
+      const n = async (t) => { const { count, error } = await sb.from(t).select('id', { count: 'exact', head: true }).eq('branch_id', id); if (error) throw wrap(error); return count || 0; };
+      const [sales, payments, expenses] = await Promise.all([n('sales'), n('payments'), n('expenses')]);
+      const { count: staff } = await sb.from('profiles').select('id', { count: 'exact', head: true }).eq('branch_id', id);
+      return { sales, payments, expenses, staff: staff || 0 };
+    }
   };
 
   // Every refused attempt (not enough stock, missing receipt, not allowed...) is logged too, not only what succeeded.

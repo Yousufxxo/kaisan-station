@@ -284,16 +284,19 @@ async function exportOverviewPDF() {
 }
 
 // ── Developer: branches, staff accounts, proof storage ──
+let STAFF = [];
 const ROLE_LABEL = { manager: 'Branch manager', gm: 'General manager', dev: 'Developer' };
 async function setupView() {
   const [st, staff] = await Promise.all([DB.storage(), DB.staff()]);
+  STAFF = staff;
   const mgrs = id => staff.filter(x => x.role === 'manager' && x.branch === id);
-  const branchRows = BR.map(b => `<tr><td>${esc(b.code)}</td><td>${esc(b.name)}</td><td>${mgrs(b.id).map(x => esc(x.name)).join(', ') || '<span class="text-gray">No manager yet</span>'}</td></tr>`).join('');
+  const branchRows = BR.map(b => `<tr><td>${esc(b.code)}</td><td>${esc(b.name)}</td><td>${mgrs(b.id).map(x => esc(x.name)).join(', ') || '<span class="text-gray">No manager yet</span>'}</td>
+    <td><button class="btn btn-outline btn-sm" onclick="branchEditModal('${esc(b.id)}')">Edit</button> <button class="btn btn-outline btn-sm" onclick="branchDeleteModal('${esc(b.id)}')">Delete</button></td></tr>`).join('');
   const staffRows = staff.map(x => `<tr><td>${esc(x.name)}</td><td><b>${esc(x.username)}</b></td><td>${ROLE_LABEL[x.role] || esc(x.role)}</td><td>${esc(bName(x.branch)) || 'All branches'}</td>
     <td><span class="badge ${x.active ? 'badge-green' : 'badge-red'}">${x.active ? 'active' : 'disabled'}</span></td>
-    <td><button class="btn btn-outline btn-sm" onclick="resetModal('${x.id}','${esc(x.username)}')">Reset password</button>${x.id === U.id ? '' : ` <button class="btn btn-outline btn-sm" onclick="activeModal('${x.id}','${esc(x.username)}',${!x.active})">${x.active ? 'Disable' : 'Enable'}</button>`}</td></tr>`).join('');
+    <td><button class="btn btn-outline btn-sm" onclick="userEditModal('${x.id}')">Edit</button> <button class="btn btn-outline btn-sm" onclick="resetModal('${x.id}','${esc(x.username)}')">Reset password</button>${x.id === U.id ? '' : ` <button class="btn btn-outline btn-sm" onclick="activeModal('${x.id}','${esc(x.username)}',${!x.active})">${x.active ? 'Disable' : 'Enable'}</button> <button class="btn btn-outline btn-sm" onclick="userDeleteModal('${x.id}','${esc(x.username)}')">Delete</button>`}</td></tr>`).join('');
   return `<div class="card"><div class="card-header"><span class="card-title">Branches</span><button class="btn btn-primary btn-sm" onclick="branchModal()">Add branch</button></div><div class="table-wrap"><table>
-    <thead><tr><th>Code</th><th>Branch</th><th>Manager</th></tr></thead><tbody>${branchRows || empty('No branches yet')}</tbody></table></div></div>
+    <thead><tr><th>Code</th><th>Branch</th><th>Manager</th><th></th></tr></thead><tbody>${branchRows || empty('No branches yet')}</tbody></table></div></div>
   <div class="card"><div class="card-header"><span class="card-title">Staff accounts</span><button class="btn btn-primary btn-sm" onclick="staffModal()">Add staff account</button></div><div class="table-wrap"><table>
     <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Branch</th><th>Status</th><th></th></tr></thead><tbody>${staffRows || empty('No accounts yet')}</tbody></table></div></div>
   <div class="card"><div class="card-header"><span class="card-title">Proof storage</span></div><div class="card-body"><div class="stats-grid">
@@ -335,6 +338,38 @@ async function staffSave() {
 }
 function resetModal(id, username) {
   showModal('Reset password', `<div class="pm-info">Set a new password for <b>${esc(username)}</b>.</div>${pwField('u_p')}`, foot('Reset password', `doIt(()=>DB.resetPassword('${id}',v('u_p')),'Password reset')`));
+}
+function branchEditModal(id) {
+  const b = BR.find(x => x.id === id); if (!b) return;
+  showModal('Edit branch', `<div class="form-grid">${field('Branch name *', `<input id="b_n" class="form-control" value="${esc(b.name)}">`)}${field('Branch code *', `<input id="b_c" class="form-control" value="${esc(b.code)}" autocapitalize="characters">`)}</div>
+    <div class="pm-hint">Past records and the audit log keep showing the branch under its new name.</div>`, foot('Save changes', `doIt(async()=>{await DB.updateBranch({id:'${esc(id)}',code:v('b_c').trim(),name:v('b_n').trim()});await loadBranches();},'Branch updated')`));
+}
+async function branchDeleteModal(id) {
+  const b = BR.find(x => x.id === id); if (!b) return;
+  let c; try { c = await DB.branchCounts(id); } catch (e) { return toast(e.message, 'error'); }
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  showModal('Delete branch', `<div class="pm-error"><b>This cannot be undone.</b> Deleting <b>${esc(b.name)}</b> permanently removes ${n(c.sales, 'sale', 'sales')}, ${n(c.payments, 'payment', 'payments')}, ${n(c.expenses, 'expense', 'expenses')}, its stock and prices, its proof files and ${n(c.staff, 'staff account', 'staff accounts')}.</div>
+    <div class="pm-info">The audit log keeps its old lines about this branch (it can never be edited), and a new line records who deleted it.</div>
+    ${field(`Type the branch code <b>${esc(b.code)}</b> to confirm *`, '<input id="d_c" class="form-control" autocomplete="off" autocapitalize="characters">')}`,
+    footDanger('Delete branch permanently', `branchDelete('${esc(id)}')`));
+}
+async function branchDelete(id) {
+  await doIt(async () => {
+    await DB.deleteBranch(id, v('d_c'));
+    await loadBranches();
+    if (S.branch === id || !BR.some(x => x.id === S.branch)) { S.branch = (BR[0] && BR[0].id) || ''; $('branchSwitch').value = S.branch; }
+  }, 'Branch deleted');
+}
+function userEditModal(id) {
+  const x = STAFF.find(s => s.id === id); if (!x) return;
+  const branchPick = x.role === 'manager' ? field('Branch', `<select id="u_b" class="form-control">${BR.map(b => `<option value="${esc(b.id)}"${b.id === x.branch ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`) : '';
+  showModal('Edit account — ' + x.username, `<div class="form-grid">${field('Full name *', `<input id="u_n" class="form-control" value="${esc(x.name)}">`)}${branchPick}</div>
+    <div class="pm-hint">The username is the login and cannot be changed. To change it, create a new account.</div>`,
+    foot('Save changes', `doIt(()=>DB.updateUser({user_id:'${x.id}',full_name:v('u_n').trim(),branch_id:${x.role === 'manager' ? "v('u_b')" : 'null'}}),'Account updated')`));
+}
+function userDeleteModal(id, username) {
+  showModal('Delete account', `<div class="pm-error">Delete <b>${esc(username)}</b> permanently? They can never sign in again. If this person has recorded sales, payments or approvals the delete is refused, and you should disable the account instead.</div>`,
+    footDanger('Delete account', `doIt(()=>DB.deleteUser('${id}'),'Account deleted')`));
 }
 function activeModal(id, username, active) {
   showModal(active ? 'Enable account' : 'Disable account', `<div class="${active ? 'pm-info' : 'pm-warn'}">${active ? `<b>${esc(username)}</b> will be able to sign in again.` : `<b>${esc(username)}</b> will be signed out and cannot sign in until you enable the account again. Their records stay.`}</div>`,
@@ -386,6 +421,7 @@ function showModal(title, body, footer) {
 }
 function closeModal() { $('modal').classList.remove('active'); }
 const foot = (label, fn) => `<button class="btn btn-primary btn-sm" onclick="${fn}">${label}</button><button class="btn btn-outline btn-sm" onclick="closeModal()">Cancel</button>`;
+const footDanger = (label, fn) => `<button class="btn btn-danger btn-sm" onclick="${fn}">${label}</button><button class="btn btn-outline btn-sm" onclick="closeModal()">Cancel</button>`;
 const field = (label, input, hint) => `<div class="form-group"><label>${label}</label>${input}${hint ? `<div class="pm-hint">${hint}</div>` : ''}</div>`;
 const num = (id, ph) => `<input type="number" id="${id}" class="form-control mono-input" placeholder="${ph || ''}" min="0" step="any" inputmode="decimal">`;
 let busy = false;
@@ -468,5 +504,5 @@ function rejectModal(kind, id) {
     foot('Reject', `doIt(()=>DB.review${kind}(${id},false,v('r_r')),'Rejected')`));
 }
 
-Object.assign(window, { branchModal, branchSave, staffModal, staffRole, staffSave, resetModal, activeModal, fillPassword, viewProof, doLogin, doLogout, setAuditFilter, readAudit, readAllAudit, exportPDF, exportAuditPDF, exportOverviewPDF, voidModal, repayModal, limitsModal, openBranch, setRole, setBranch, showView, openSidebar, closeSidebar, closeModal, saleModal, saleCalc, priceModal, deliveryModal, tankModal, tankSave, payModal, expenseModal, rejectModal, doIt, toUnits, v });
+Object.assign(window, { branchEditModal, branchDeleteModal, branchDelete, userEditModal, userDeleteModal, branchModal, branchSave, staffModal, staffRole, staffSave, resetModal, activeModal, fillPassword, viewProof, doLogin, doLogout, setAuditFilter, readAudit, readAllAudit, exportPDF, exportAuditPDF, exportOverviewPDF, voidModal, repayModal, limitsModal, openBranch, setRole, setBranch, showView, openSidebar, closeSidebar, closeModal, saleModal, saleCalc, priceModal, deliveryModal, tankModal, tankSave, payModal, expenseModal, rejectModal, doIt, toUnits, v });
 document.addEventListener('DOMContentLoaded', init);
